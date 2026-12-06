@@ -1,0 +1,99 @@
+# ============================================================
+#  Minefy — Build automático (Minecraft 26.2, Fabric)
+#  - Aceita o projeto solto na raiz OU um .zip enviado na raiz do repositório
+#    (útil para quem usa só o celular: o GitHub não descompacta zips)
+#  - Compila somente a versão 26.2:  ./gradlew :26.2:build
+#  - Valida o .jar e publica em "Releases" (baixa o .jar direto)
+#  Primeira compilação demora (baixa Minecraft/Loom): ~8 a 15 min.
+# ============================================================
+name: Build Minefy
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Baixar repositório
+        uses: actions/checkout@v4
+
+      - name: Localizar o projeto (solto ou dentro de .zip)
+        id: locate
+        run: |
+          set -e
+          if [ -f gradlew ]; then
+            DIR="."
+          else
+            ZIP=$(ls *.zip 2>/dev/null | head -n1 || true)
+            if [ -z "$ZIP" ]; then echo "ERRO: nem gradlew nem .zip na raiz do repositório"; exit 1; fi
+            mkdir -p _src
+            unzip -q "$ZIP" -d _src
+            DIR=$(dirname "$(find _src -name gradlew | head -n1)")
+          fi
+          echo "Projeto em: $DIR"
+          ls "$DIR"
+          echo "dir=$DIR" >> "$GITHUB_OUTPUT"
+
+      - name: Java 21 (toolchain das versões antigas)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Java 25 (Minecraft 26.2)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 25
+          cache: gradle
+
+      - name: Permissão do gradlew
+        working-directory: ${{ steps.locate.outputs.dir }}
+        run: chmod +x ./gradlew
+
+      - name: Compilar (somente 26.2)
+        working-directory: ${{ steps.locate.outputs.dir }}
+        run: ./gradlew :26.2:build --no-daemon --stacktrace -Dorg.gradle.jvmargs=-Xmx4G
+
+      - name: Validar o .jar
+        id: validate
+        working-directory: ${{ steps.locate.outputs.dir }}
+        run: |
+          set -e
+          ls -la versions/26.2/build/libs/
+          JAR=$(ls versions/26.2/build/libs/*.jar | grep -v -- '-sources' | grep -v -- '-dev' | head -n1)
+          echo "JAR: $JAR"
+          LIST=$(unzip -l "$JAR")
+          echo "$LIST" | grep -q 'fabric.mod.json'
+          echo "$LIST" | grep -q 'info/u_team/music_player/minefy/ui/MinefyScreen.class'
+          echo "$LIST" | grep -q 'info/u_team/music_player/minefy/service/LyricsService.class'
+          echo "$LIST" | grep -q 'info/u_team/music_player/minefy/service/LikedSongs.class'
+          echo "$LIST" | grep -q 'info/u_team/music_player/minefy/data/TrackFilter.class'
+          echo "$LIST" | grep -q 'info/u_team/music_player/minefy/service/PlaylistRecommender.class'
+          echo "$LIST" | grep -q 'info/u_team/music_player/minefy/cover/Covers.class'
+          echo "$LIST" | grep -q 'info/u_team/music_player/minefy/cover/CoverLoader.class'
+          echo "$LIST" | grep -q 'info/u_team/music_player/MusicPlayerMod.class'
+          unzip -p "$JAR" fabric.mod.json | head -n 12
+          echo "jar=$(realpath "$JAR")" >> "$GITHUB_OUTPUT"
+          echo "OK: o .jar é um mod válido do Minefy."
+
+      - name: Guardar como artefato
+        uses: actions/upload-artifact@v4
+        with:
+          name: Minefy-jar
+          path: ${{ steps.validate.outputs.jar }}
+          if-no-files-found: error
+
+      - name: Publicar em Releases (baixar o .jar direto)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: minefy-build-${{ github.run_number }}
+          name: Minefy build ${{ github.run_number }}
+          body: "Minefy para Minecraft 26.2 (Fabric). Coloque o .jar na pasta mods, junto com o Fabric API."
+          files: ${{ steps.validate.outputs.jar }}
